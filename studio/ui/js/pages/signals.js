@@ -1,28 +1,20 @@
-// Раздел «Сигналы»: клавиатура подсказывает и сообщает, не отвлекая.
-// Подсказчик горячих клавиш, индикатор раскладки, Claude Code, фокус-таймер, тепловая карта.
-// Всё это рисует сервис поверх подсветки, пока он запущен.
-import { $, $$, esc, on, fmt, hex, keepFocus, fresh } from "../core/dom.js";
+// Раздел «Сигналы»: клавиатура подсказывает и сообщает, не отвлекая
+// Подсказчик горячих клавиш, индикатор раскладки, фокус-таймер, тепловая карта
+// Все это рисует сервис поверх подсветки, пока он запущен
+import { $, $$, esc, on, fmt, hex, rgb, keepFocus, fresh } from "../core/dom.js";
 import { icon } from "../core/icons.js";
 import { store, local, on as onTopic } from "../core/store.js";
-import { get, post } from "../core/api.js";
+import { post } from "../core/api.js";
 import { toast, toastError, act, confirmDialog, setMsg } from "../core/feedback.js";
-import { createChart } from "../chart/real.js";
-import { keys, keyByHid, fullName } from "../core/keydata.js";
+import { createChart } from "../chart/keyboard-iso.js";
+import { keys, keyByHid, fullName, modifierLabel } from "../core/keydata.js";
 
-// имена клавиш из hotkeys.json → HID: таблицу отдаёт сервис (NAME_TO_HID в studio/keys.py)
+// имена клавиш из hotkeys.json → HID: таблицу отдает сервис (NAME_TO_HID в studio/keys.py)
 const nameHid = (name) => store.server.hotkeys.name_hid?.[name];
 const MOD_HIDS = { ctrl: [0xe0, 0xe4], shift: [0xe1, 0xe5], alt: [0xe2, 0xe6], win: [0xe3] };
 const MOD_LABEL = { ctrl: "Ctrl", shift: "Shift", alt: "Alt", win: "Win" };
-const comboText = (c) => c.split("+").map((m) => MOD_LABEL[m] || m).join("+");
+const comboText = (c) => c.split("+").map((m) => modifierLabel(MOD_LABEL[m] || m)).join("+");
 const keyText = (name) => ({ Right: "→", Left: "←", Up: "↑", Down: "↓", Space: "Пробел", Delete: "Del", PageUp: "PgUp", PageDown: "PgDn" })[name] || name;
-const CLAUDE = {
-  idle: ["Не занят", "Claude Code сейчас ничего не делает."],
-  working: ["Работает", "Пока Claude думает, клавиатура не отвлекает. Если включена живая подсветка, по F-ряду идёт тусклая волна."],
-  attention: ["Ждёт тебя", "Нужно разрешение или ответ: верхний ряд и Enter мигают оранжевым, пока не нажмёшь любую клавишу (до 2 минут)."],
-  done: ["Готово", "Ответ готов: короткая зелёная волна по клавиатуре."],
-  error: ["Ошибка", "Запрос оборвался: короткий коралловый пульс по F-ряду и Esc."],
-};
-
 let v = null;
 
 export default {
@@ -32,7 +24,7 @@ export default {
     const apps = store.server.hotkeys.apps;
     v = { root, ctx, view: ctx.params.view === "heat" ? "heat" : ctx.params.find ? "hk" : local.get("sigView", "hk"),
       app: apps[local.get("sigApp")] ? local.get("sigApp") : "common", combo: local.get("sigCombo", "ctrl"), held: null,
-      q: "", hooks: store.server.claude_hooks || null, timerMin: local.get("timerMin", 25) };
+      q: "", timerMin: local.get("timerMin", 25) };
     root.innerHTML = `
       <div class="page">
         <div class="page-head">
@@ -60,7 +52,6 @@ export default {
     renderCards();
     setView(v.view, true);
     if (ctx.params.find) $("#hkFind", root)?.focus(); // из палитры: «Найти сочетание клавиш»
-    get("/api/claude/hooks").then((h) => { if (v) { v.hooks = h; renderClaude(); } }).catch(() => {});
     const off = onTopic("status", (st) => { if (v) live(st); });
     return () => { off(); v.chart.destroy(); v = null; };
   },
@@ -87,14 +78,14 @@ function setView(view, force) {
   view === "heat" ? renderHeat() : renderHk();
 }
 
-// ================= созвездия горячих клавиш =================
+// созвездия горячих клавиш
 function combosFor(app) {
   const A = store.server.hotkeys.apps, set = new Set(Object.keys(A.common.combos));
   if (app !== "common") Object.keys(A[app].combos).forEach((c) => set.add(c));
   const order = ["ctrl", "alt", "shift", "win", "ctrl+shift", "ctrl+alt", "alt+shift", "ctrl+win", "shift+win", "ctrl+alt+shift"];
   return [...set].sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
 }
-// общие сочетания, поверх — сочетания программы (как keys_for в live.py)
+// общие сочетания, поверх - сочетания программы (как keys_for в live.py)
 function entries(app, combo) {
   const A = store.server.hotkeys.apps, out = new Map();
   for (const name of ["common", app]) {
@@ -187,7 +178,7 @@ function flashKeys(lis, rgb, seconds = 1.2) {
   post("/api/live/flash", { keys: lis, rgb, seconds }).catch(toastError);
 }
 
-// ================= тепловая карта =================
+// тепловая карта
 function heatData() {
   const heat = store.status?.heatmap || store.server.heatmap || {};
   const total = Object.values(heat).reduce((a, b) => a + b, 0);
@@ -224,13 +215,13 @@ function renderHeat() {
       store.server.profile.smart.heatmap_count = on_;
       if (on_ && !store.server.heatmap_since) store.server.heatmap_since = new Date().toISOString().slice(0, 10);
       renderHeat();
-      setMsg($("#heatMsg", v.root), on_ ? "Считаю нажатия" : "Подсчёт остановлен", "ok"); // после перерисовки, иначе сообщение пропадёт
+      setMsg($("#heatMsg", v.root), on_ ? "Считаю нажатия" : "Подсчёт остановлен", "ok"); // после перерисовки, иначе сообщение пропадет
     } else e.target.checked = !on_;
   };
 }
 
 const compact = (n) => (n >= 10000 ? Math.round(n / 1000) + "k" : n >= 1000 ? (n / 1000).toFixed(1).replace(".0", "") + "k" : String(n));
-// та же формула, что рисует клавиатура (live.py): оттенок от синего к красному, яркость растёт как √x
+// та же формула, что рисует клавиатура (live.py): оттенок от синего к красному, яркость растет как √x
 function heatColor(x) {
   const h = (1 - x) * .66, vv = .08 + .92 * Math.sqrt(x), i = Math.floor(h * 6), f = h * 6 - i;
   const p = 0, q = vv * (1 - f), t = vv * f;
@@ -238,64 +229,66 @@ function heatColor(x) {
   return [r * 255 | 0, g * 255 | 0, b * 255 | 0];
 }
 
-// ================= карточки справа =================
-// Полоска колпачков: что загорится на клавиатуре — показано, а не описано. keys: [подпись, цвет?, класс?].
+// карточки справа
+// Полоска колпачков: что загорится на клавиатуре - показано, а не описано. keys: [подпись, цвет?, класс?]
 function strip(keys, cls, label) {
   return `<div class="demo-strip ${cls}" role="img" aria-label="${esc(label)}">${keys.map(([t, c, k], i) =>
     `<kbd class="${k || ""}" style="--i:${i}${c ? `;--c:${c}` : ""}">${esc(t)}</kbd>`).join("")}</div>`;
 }
-const HINT_DEMO = [["Ctrl", null, "mod"], ["A", "#3d7bff", "lit"], ["Z", "#3d7bff", "lit"], ["X", "#3d7bff", "lit"], ["C", "#3d7bff", "lit"],
+const HINT_KEYS = [["A", "#3d7bff", "lit"], ["Z", "#3d7bff", "lit"], ["X", "#3d7bff", "lit"], ["C", "#3d7bff", "lit"],
   ["V", "#3d7bff", "lit"], ["S", "#2fd27a", "lit"], ["W", "#ff4a3d", "lit"], ["T", "#ffa23d", "lit"], ["F", "#2fd6d6", "lit"]];
 const LANG_DEMO = ["Й", "Ц", "У", "К", "Е", "Н", "Г", "Ш", "Щ", "З"].map((t) => [t, null, "lit"]);
-const CLAUDE_DEMO = [["Esc", null, "esc"], ...Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, null, "f"]), ["Enter", null, "ent"]];
 
 function renderCards() {
   const sm = store.server.profile.smart;
+  const hintModifier = store.server.platform?.name === "macOS" ? "Cmd" : "Ctrl";
   $("#sigCards", v.root).innerHTML = `
     <section class="panel"><div class="panel-body stack">
       <div class="row between"><h2>Подсказчик</h2><label class="toggle"><input type="checkbox" data-smart="hints" aria-label="Подсказчик горячих клавиш" ${sm.hints ? "checked" : ""}><i></i></label></div>
-      <p class="muted">Зажми Ctrl, Alt, Shift или Win — через мгновение загорятся клавиши, у которых есть сочетание, цветом по смыслу.</p>
-      ${strip(HINT_DEMO, `hint${sm.hints ? "" : " off"}`, "Пример: зажат Ctrl, клавиши сочетаний горят цветами групп")}
+      <p class="muted">Зажми Ctrl, ${modifierLabel("Alt")}, Shift или ${modifierLabel("Win")} - через мгновение загорятся клавиши сочетаний, цветом по смыслу.</p>
+      ${strip([[hintModifier, null, "mod"], ...HINT_KEYS], `hint${sm.hints ? "" : " off"}`, `Пример: зажат ${hintModifier}, клавиши сочетаний горят цветами групп`)}
       <div class="ctl-row" ${sm.hints ? "" : 'style="opacity:.5"'}><div class="row between"><h3>Задержка</h3><span class="annot num" id="hdV">${sm.hint_delay_ms} мс</span></div>
         <input class="range" type="range" min="0" max="1000" step="50" id="hintDelay" value="${sm.hint_delay_ms}" style="--p:${sm.hint_delay_ms / 10}%">
         <p class="note">Меньше — подсказка сразу; больше — не мелькает при быстрых сочетаниях.</p></div>
+      <p class="note" id="hintStatus" role="status"></p>
       <span class="msg" data-msg="hints"></span>
     </div></section>
 
-    <section class="panel"><div class="panel-body stack">
-      <div class="row between"><h2>Язык ввода</h2><label class="toggle"><input type="checkbox" data-smart="layout_flash" aria-label="Вспышка при смене языка" ${sm.layout_flash ? "checked" : ""}><i></i></label></div>
-      <p class="muted">При смене языка буквы вспыхивают: русская — тёплым, английская — холодным.</p>
-      ${strip(LANG_DEMO, `lang${sm.layout_flash ? "" : " off"}`, "Пример: буквы вспыхивают тёплым, потом холодным")}
-      <div class="row"><button class="btn small" data-a="flash-ru"><i class="dot" style="background:#ff461e"></i>Показать RU</button><button class="btn small" data-a="flash-en"><i class="dot" style="background:#1e6eff"></i>Показать EN</button>
-        <span class="msg" data-msg="layout_flash"></span></div>
-    </div></section>
-
-    <section class="panel" id="claudeCard"></section>
+    <section class="panel" id="layoutCard"></section>
 
     <section class="panel" id="timerCard"></section>`;
   const cards = $("#sigCards", v.root);
   const hd = $("#hintDelay", cards);
   hd.oninput = () => { $("#hdV", cards).textContent = hd.value + " мс"; hd.style.setProperty("--p", hd.value / 10 + "%"); };
   hd.onchange = () => setSmart("hint_delay_ms", +hd.value);
-  renderClaude(); renderTimer();
+  renderLayout(); renderTimer(); renderHintStatus(store.status);
+}
+
+function renderHintStatus(status) {
+  const box = v && $("#hintStatus", v.root); if (!box) return;
+  const live = status?.live || store.server.live || {};
+  const smart = store.server.profile.smart;
+  const modifiers = (live.modifiers || []).join("+");
+  if (!smart.hints) box.textContent = "Подсказчик выключен";
+  else if (!status?.connected) box.textContent = "Подключи клавиатуру, чтобы видеть подсказки на ней";
+  else if (status.busy) box.textContent = `Клавиатура занята: ${status.busy}`;
+  else if (live.overlay?.startsWith("подсказки ")) box.textContent = `Подсказка на клавиатуре: ${comboText(modifiers)}`;
+  else if (modifiers) box.textContent = `Удерживается ${comboText(modifiers)}. Подсказка появится после задержки, если для сочетания есть команды`;
+  else box.textContent = `Удерживай ${["Ctrl", "Alt", "Shift", "Win"].map(modifierLabel).join(", ")} дольше ${fmt.ms(smart.hint_delay_ms)}`;
 }
 
 async function setSmart(key, val, inp) {
   const msg = $(`[data-msg="${key}"]`, v.root) || $(`[data-msg="hints"]`, v.root);
   const r = await act(null, msg, async () => { await post("/api/smart", { [key]: val }); return { message: "Сохранено" }; });
-  if (r) { store.server.profile.smart[key] = val; if (key === "hints") renderCards(); if (key === "claude") renderClaude(); }
+  if (r) { store.server.profile.smart[key] = val; if (key === "hints") renderCards(); if (key === "layout_flash") renderLayout(); }
   else if (inp) inp.checked = !val;
 }
 
 async function cardAction(a, b) {
-  const letters = keys().filter((k) => k.hid >= 0x04 && k.hid <= 0x1d).map((k) => k.light_index);
   switch (a) {
-    case "flash-ru": return flashKeys(letters, [255, 70, 30], 1.2);
-    case "flash-en": return flashKeys(letters, [30, 110, 255], 1.2);
-    case "claude-test-attention": if (claudeOff()) return; return post("/api/claude", { event: "attention" }).then(() => toast("На клавиатуре: «ждёт тебя»", { sub: "Нажми любую клавишу, чтобы погасить" })).catch(toastError);
-    case "claude-test-done": if (claudeOff()) return; return post("/api/claude", { event: "done" }).then(() => toast("На клавиатуре: «готово»")).catch(toastError);
-    case "claude-install": return installHooks(b);
-    case "claude-uninstall": return uninstallHooks(b);
+    case "layout-preview":
+      if (!store.status?.connected) return toast("Клавиатура не подключена");
+      return act(b, $('[data-msg="layout_flash"]', v.root), () => post("/api/live/layout", { language: b.dataset.language }), { ok: "Сигнал показан" });
     case "timer-start": return act(b, $("#timerMsg", v.root), async () => { const r = await post("/api/timer", { minutes: v.timerMin }); store.status && (store.status.timer = r.timer); renderTimer(); return { message: `Таймер на ${v.timerMin} мин` }; }, { busy: "Запускаю…" });
     case "timer-cancel": return act(b, $("#timerMsg", v.root), async () => { const r = await post("/api/timer", { cancel: true }); store.status && (store.status.timer = r.timer); renderTimer(); return { message: "Таймер остановлен" }; }, { busy: "Останавливаю…" });
     case "heat-live": {
@@ -316,62 +309,62 @@ async function cardAction(a, b) {
   }
 }
 
-// ---------- Claude Code ----------
-function claudeOff() {
-  if (store.server.profile.smart.claude) return false;
-  toast("Сигналы Claude Code выключены", { sub: "Включи переключатель в этой карточке — тогда клавиатура покажет сигнал" });
-  return true;
-}
-function renderClaude() { if (v) keepFocus($("#claudeCard", v.root), renderClaudeNow); }
-function renderClaudeNow() {
-  const box = v && $("#claudeCard", v.root); if (!box) return;
-  const sm = store.server.profile.smart, hk = v.hooks, st = store.status?.live || store.server.live || {};
-  const s = st.claude || "idle", [title, desc] = CLAUDE[s] || CLAUDE.idle;
-  const hooksLine = !hk ? `<span class="note">Проверяю подключение…</span>`
-    : hk.error ? `<p class="note warn">Не удалось прочитать ${esc(hk.path)}: ${esc(hk.error)}. Файл не трогаю, пока он не исправлен.</p>`
-    : hk.installed ? `<div class="row between"><span class="tag ok">${icon("check")}Подключено</span><button class="btn small quiet" data-a="claude-uninstall">Отключить</button></div>`
-    : `<div class="row between wrap"><span class="note">${hk.partial ? "Подключено не полностью." : "Claude Code пока не знает про клавиатуру."}</span><button class="btn small primary" data-a="claude-install">${icon("link")}Подключить к Claude Code</button></div>`;
-  box.innerHTML = `<div class="panel-body stack">
-    <div class="row between"><h2>Claude Code</h2><label class="toggle"><input type="checkbox" data-smart="claude" aria-label="Сигналы Claude Code" ${sm.claude ? "checked" : ""}><i></i></label></div>
-    ${strip(CLAUDE_DEMO, `claude s-${s}${sm.claude ? "" : " off"}`, `Сейчас на клавиатуре: ${title}`)}
-    <div class="claude-state" data-s="${s}" aria-live="polite"><span class="lamp"></span><div><b>${title}</b><div class="note">${desc}</div></div>
-      ${st.claude_at ? `<span class="annot" style="margin-left:auto" data-tip="Последнее событие: ${esc(st.claude_event || "")}">${esc(fmt.dateTime(st.claude_at))}</span>` : ""}</div>
-    ${hooksLine}
-    <div class="row wrap"><span class="annot">Проверить</span>
-      <button class="btn small quiet" data-a="claude-test-attention">«Ждёт тебя»</button>
-      <button class="btn small quiet" data-a="claude-test-done">«Готово»</button></div>
-    <span class="msg" data-msg="claude"></span>
-  </div>`;
-}
+const LANGUAGES = [["ru", "Русский", "RU"], ["en", "Английский", "EN"], ["other", "Другие языки", "Другой"]];
 
-async function installHooks(b) {
-  let hk;
-  try { hk = v.hooks || await get("/api/claude/hooks"); }
-  catch (e) { toast(`Не удалось прочитать настройки Claude Code: ${e.message}`, { kind: "err" }); return; }
+function renderLayout() {
   if (!v) return;
-  const ok = await confirmDialog({
-    title: "Подключить к Claude Code",
-    body: `В ${hk.path} добавятся хуки: при событиях Claude Code сообщает о них этому сервису на 127.0.0.1. Остальные настройки не меняются, прежний файл сохраняется рядом копией.`,
-    code: hk.preview, confirm: "Подключить",
+  keepFocus(() => $("#layoutCard", v.root), () => {
+    const box = fresh($("#layoutCard", v.root)), sm = store.server.profile.smart;
+    box.innerHTML = `<div class="panel-body stack">
+      <div class="row between"><h2>Язык ввода</h2><label class="toggle"><input type="checkbox" data-smart="layout_flash" aria-label="Вспышка при смене языка" ${sm.layout_flash ? "checked" : ""}><i></i></label></div>
+      <p class="muted">При смене языка буквы загораются выбранным цветом, затем возвращается основная подсветка. Настройки сохраняются автоматически.</p>
+      <div id="layoutDemo" style="--layout-ru:${hex(sm.layout_colors.ru)};--layout-en:${hex(sm.layout_colors.en)};--layout-other:${hex(sm.layout_colors.other)};--layout-cycle:${(sm.layout_flash_seconds + .6) * 3}s">
+        ${strip(LANG_DEMO, `lang${sm.layout_flash ? "" : " off"}`, "Пример: выбранные цвета русского, английского и других языков")}</div>
+      <fieldset class="layout-options" id="layoutOptions" aria-label="Цвета и длительность сигнала">
+        ${LANGUAGES.map(([language, title, label]) => `<div class="row between">
+          <label for="layout-${language}">${title}</label>
+          <div class="row"><input type="color" id="layout-${language}" data-layout-color="${language}" value="${hex(sm.layout_colors[language])}" aria-label="Цвет: ${title}">
+            <button class="btn small" data-a="layout-preview" data-language="${language}">Показать ${label}</button></div>
+        </div>`).join("")}
+        <div class="ctl-row"><div class="row between"><label for="layoutDuration">Длительность вспышки</label><output class="annot num" id="layoutDurationValue" for="layoutDuration">${fmt.ms(sm.layout_flash_seconds * 1000)}</output></div>
+          <input class="range" type="range" id="layoutDuration" min="0.2" max="10" step="0.1" value="${sm.layout_flash_seconds}" style="--p:${(sm.layout_flash_seconds - .2) / 9.8 * 100}%">
+          <p class="note">От 0,2 до 10 секунд. Новая смена языка сразу заменяет предыдущий сигнал.</p></div>
+      </fieldset>
+      <span class="msg" data-msg="layout_flash" role="status"></span>
+    </div>`;
+    on(box, "change", "[data-layout-color]", (e, input) => saveLayout({ layout_colors: { [input.dataset.layoutColor]: rgb(input.value) } }));
+    const duration = $("#layoutDuration", box);
+    duration.oninput = () => { $("#layoutDurationValue", box).textContent = fmt.ms(+duration.value * 1000); duration.style.setProperty("--p", (+duration.value - .2) / 9.8 * 100 + "%"); };
+    duration.onchange = () => saveLayout({ layout_flash_seconds: +duration.value });
   });
-  if (!ok) return;
-  await act(b, $(`[data-msg="claude"]`, v.root), async () => {
-    const r = await post("/api/claude/hooks/install", {});
-    v.hooks = await get("/api/claude/hooks"); renderClaude();
-    return r;
-  }, { busy: "Подключаю…" });
-}
-async function uninstallHooks(b) {
-  const ok = await confirmDialog({ title: "Отключить от Claude Code?", body: "Наши хуки уберутся из настроек Claude Code, чужие останутся. Прежний файл сохранится копией.", confirm: "Отключить" });
-  if (!ok) return;
-  await act(b, $(`[data-msg="claude"]`, v.root), async () => {
-    const r = await post("/api/claude/hooks/uninstall", {});
-    v.hooks = await get("/api/claude/hooks"); renderClaude();
-    return { message: "Отключено" + (r.backup ? " · копия сохранена" : "") };
-  }, { busy: "Отключаю…" });
 }
 
-// ---------- фокус-таймер ----------
+async function saveLayout(patch) {
+  const current = v, options = $("#layoutOptions", current.root);
+  options.disabled = true;
+  const result = await act(null, $('[data-msg="layout_flash"]', current.root), async () => {
+    await post("/api/smart", patch);
+    return { message: "Сохранено" };
+  });
+  if (result) {
+    const smart = store.server.profile.smart;
+    if (patch.layout_colors) Object.assign(smart.layout_colors, patch.layout_colors);
+    if (patch.layout_flash_seconds != null) smart.layout_flash_seconds = patch.layout_flash_seconds;
+  }
+  if (v !== current) return;
+  if (result) {
+    renderLayout();
+    setMsg($('[data-msg="layout_flash"]', current.root), "Сохранено", "ok");
+  } else {
+    const smart = store.server.profile.smart;
+    for (const [language] of LANGUAGES) $("#layout-" + language, current.root).value = hex(smart.layout_colors[language]);
+    $("#layoutDuration", current.root).value = smart.layout_flash_seconds;
+    $("#layoutDuration", current.root).oninput();
+    options.disabled = false;
+  }
+}
+
+// фокус-таймер
 function renderTimer() { if (v) keepFocus(() => $("#timerCard", v.root), renderTimerNow); }
 function renderTimerNow() {
   const old = v && $("#timerCard", v.root); if (!old) return;
@@ -414,10 +407,9 @@ function tickTimer(t) {
   arc.style.strokeDashoffset = C; txt.textContent = `${v.timerMin}:00`; desc.textContent = "Время для одной задачи без отвлечений.";
 }
 
-// ---------- живые обновления из /api/status ----------
+// живые обновления из /api/status
 function live(st) {
-  const lamp = $("#claudeCard .claude-state", v.root);
-  if (lamp && lamp.dataset.s !== (st.live?.claude || "idle")) renderClaude();
+  renderHintStatus(st);
   const tc = $("#timerCard", v.root);
   const t = st.timer || {}, was = tc?.dataset.busy === "1", busy = !!(t.running || t.ringing);
   if (tc) { if (was !== busy) { tc.dataset.busy = busy ? "1" : "0"; renderTimer(); } else tickTimer(t); }
